@@ -1,0 +1,124 @@
+name: 06.03 Custom Action TypeScript Practice
+
+on:
+    push:
+        branches: [main]
+        paths:
+            - '.github/workflows/custom-action-ts.yml'
+    workflow_dispatch:
+        inputs:
+            username:
+                description: 'Nombre de usuario para pasar al Custom Action'
+                required: false
+                default: 'Gustavo'
+                type: string
+            role:
+                description: 'Rol de ejecucion en el pipeline'
+                required: false
+                default: 'Lead Cloud Architect'
+                type: choice
+                options:
+                    - 'Lead Cloud Architect'
+                    - 'DevOps Engineer'
+                    - 'Platform Engineer'
+                    - 'QA Automation'
+            simulate_error:
+                description: 'Probar core.setFailed() omitiendo el input username requerido'
+                required: false
+                default: false
+                type: boolean
+
+permissions:
+    contents: read
+
+jobs:
+    invoke-custom-action:
+        name: 🚀 Ejecutar Custom Action Remota (@v1)
+        runs-on: ubuntu-latest
+        outputs:
+            action_result: ${{ steps.greeter.outputs.result }}
+            action_timestamp: ${{ steps.greeter.outputs.timestamp }}
+
+        steps:
+            # No se requiere actions/checkout porque la accion vive en gacc94/06-custom-action-ts
+            - name: 👋 Invocar gacc94/06-custom-action-ts@v1 con inputs explícitos
+              id: greeter
+              uses: gacc94/06-custom-action-ts@v1
+              with:
+                  username: ${{ inputs.username || github.actor }}
+                  role: ${{ inputs.role || 'DevOps Engineer' }}
+
+            - name: 📋 Validar y consumir outputs de forma segura (via env)
+              env:
+                  ACTION_RESULT: ${{ steps.greeter.outputs.result }}
+                  ACTION_RESULTADO: ${{ steps.greeter.outputs.resultado }}
+                  ACTION_TIMESTAMP: ${{ steps.greeter.outputs.timestamp }}
+                  EXPECTED_USER: ${{ inputs.username || github.actor }}
+              run: |
+                  echo "=== OUTPUTS RECIBIDOS DESDE 06-custom-action-ts@v1 ==="
+                  echo "result    : ${ACTION_RESULT}"
+                  echo "resultado : ${ACTION_RESULTADO}"
+                  echo "timestamp : ${ACTION_TIMESTAMP}"
+
+                  if [ -z "${ACTION_RESULT}" ] || [ -z "${ACTION_RESULTADO}" ] || [ -z "${ACTION_TIMESTAMP}" ]; then
+                    echo "::error::Faltan outputs esperados de la Custom Action."
+                    exit 1
+                  fi
+
+                  if [ "${ACTION_RESULT}" != "${ACTION_RESULTADO}" ]; then
+                    echo "::error::El alias 'resultado' no coincide con 'result'."
+                    exit 1
+                  fi
+
+                  if [[ "${ACTION_RESULT}" != *"${EXPECTED_USER}"* ]] || [[ "${ACTION_RESULT}" != *"${GITHUB_REPOSITORY}"* ]]; then
+                    echo "::error::El mensaje generado no incluye el usuario o el repositorio consumidor."
+                    exit 1
+                  fi
+
+    verify-cross-job-and-defaults:
+        name: 🧪 Verificar Defaults, Cross-Job y Manejo de Errores
+        needs: invoke-custom-action
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: 🔗 Consumir outputs del job anterior
+              env:
+                  PREV_RESULT: ${{ needs.invoke-custom-action.outputs.action_result }}
+                  PREV_TIMESTAMP: ${{ needs.invoke-custom-action.outputs.action_timestamp }}
+              run: |
+                  echo "Output heredado via needs:"
+                  echo "  - result    : ${PREV_RESULT}"
+                  echo "  - timestamp : ${PREV_TIMESTAMP}"
+
+            - name: ⚙️ Probar valor por defecto de role ('DevOps Engineer')
+              id: default-role-test
+              uses: gacc94/06-custom-action-ts@v1
+              with:
+                  username: ${{ inputs.username || github.actor }}
+
+            - name: ✅ Validar fallback del rol por defecto
+              env:
+                  DEFAULT_RESULT: ${{ steps.default-role-test.outputs.result }}
+              run: |
+                  echo "Resultado con rol por defecto: ${DEFAULT_RESULT}"
+                  if [[ "${DEFAULT_RESULT}" != *"(DevOps Engineer)"* ]]; then
+                    echo "::error::Se esperaba el rol por defecto '(DevOps Engineer)' en: ${DEFAULT_RESULT}"
+                    exit 1
+                  fi
+
+            - name: 💥 Simular fallo controlado (sin input username)
+              if: ${{ inputs.simulate_error == true }}
+              id: error-test
+              continue-on-error: true
+              uses: gacc94/06-custom-action-ts@v1
+
+            - name: 🛡️ Verificar que core.setFailed() marco outcome=failure
+              if: ${{ inputs.simulate_error == true }}
+              env:
+                  ERROR_OUTCOME: ${{ steps.error-test.outcome }}
+              run: |
+                  echo "Outcome obtenido al omitir username: ${ERROR_OUTCOME}"
+                  if [ "${ERROR_OUTCOME}" != "failure" ]; then
+                    echo "::error::La Custom Action debio fallar cuando falta 'username'."
+                    exit 1
+                  fi
